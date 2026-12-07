@@ -1,0 +1,130 @@
+# Pile Nextcloud de l'École (étape 1, #8) : Nextcloud (Apache), MariaDB, Redis
+# et un conteneur cron pour les tâches de fond.
+# Décisions : ADR-0001 #2, ADR-0002 #3, ADR-0003 #4, ADR-0004 #5.
+# Noms des services, volumes et variables : contrat commun de CONTRIBUTING.md.
+# Toutes les valeurs propres au déploiement viennent de .env (voir .env.example).
+
+# Environnement commun à `nextcloud` et `cron`. Les fichiers de configuration de
+# l'image (redis.config.php, reverse-proxy.config.php…) relisent ces variables à
+# chaque exécution de PHP, y compris pour les tâches de fond : les deux
+# conteneurs doivent donc avoir exactement les mêmes.
+x-nextcloud-environment: &nextcloud-environment
+  MYSQL_HOST: db
+  MYSQL_DATABASE: ${MYSQL_DATABASE}
+  MYSQL_USER: ${MYSQL_USER}
+  MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+  NEXTCLOUD_ADMIN_USER: ${NEXTCLOUD_ADMIN_USER}
+  NEXTCLOUD_ADMIN_PASSWORD: ${NEXTCLOUD_ADMIN_PASSWORD}
+  NEXTCLOUD_TRUSTED_DOMAINS: ${NEXTCLOUD_DOMAIN}
+  TRUSTED_PROXIES: ${TRUSTED_PROXIES}
+  OVERWRITEPROTOCOL: https
+  OVERWRITECLIURL: https://${NEXTCLOUD_DOMAIN}
+  REDIS_HOST: redis
+  REDIS_HOST_PASSWORD: ${REDIS_HOST_PASSWORD}
+  PHP_UPLOAD_LIMIT: ${PHP_UPLOAD_LIMIT:-2G}
+
+services:
+  nextcloud:
+    # Version majeure fixée (dernière majeure stable) : une mise à jour est un
+    # changement volontaire, une version majeure à la fois.
+    image: nextcloud:34-apache
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment: *nextcloud-environment
+    # Seul service publié, sur l'interface et le port convenus avec le service
+    # informatique : il ne doit être joignable que par le reverse proxy (#7).
+    ports:
+      - "${HTTP_BIND_ADDR}:${HTTP_PORT}:80"
+    volumes:
+      - nextcloud_html:/var/www/html
+      - nextcloud_data:/var/www/html/data
+      # Configuration post-installation versionnée (part 2). L'image l'exécute
+      # une seule fois, juste après la première installation.
+      - ./hooks/post-installation:/docker-entrypoint-hooks.d/post-installation:ro
+    networks:
+      - interne
+
+  # Tâches de fond de Nextcloud en mode cron : même image, mêmes volumes.
+  cron:
+    image: nextcloud:34-apache
+    restart: unless-stopped
+    entrypoint: /cron.sh
+    depends_on:
+      - nextcloud
+    environment: *nextcloud-environment
+    volumes:
+      - nextcloud_html:/var/www/html
+      - nextcloud_data:/var/www/html/data
+    networks:
+      - interne
+
+  db:
+    # Version LTS de MariaDB prise en charge par Nextcloud 34.
+    image: mariadb:11.4
+    restart: unless-stopped
+    # Réglages exigés par Nextcloud (ADR-0001).
+    command:
+      - --transaction-isolation=READ-COMMITTED
+      - --binlog-format=ROW
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_general_ci
+    environment:
+      MARIADB_DATABASE: ${MYSQL_DATABASE}
+      MARIADB_USER: ${MYSQL_USER}
+      MARIADB_PASSWORD: ${MYSQL_PASSWORD}
+      MARIADB_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      # Met à jour les tables système quand on change de version de MariaDB.
+      MARIADB_AUTO_UPGRADE: "1"
+    volumes:
+      - db_data:/var/lib/mysql
+    networks:
+      - interne
+    # Aucun port publié : MariaDB n'est joignable que par Nextcloud (ADR-0003).
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  redis:
+    image: redis:8-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--requirepass", "${REDIS_HOST_PASSWORD}"]
+    environment:
+      # Lu par redis-cli : le mot de passe n'apparaît pas dans la commande du
+      # healthcheck.
+      REDISCLI_AUTH: ${REDIS_HOST_PASSWORD}
+    volumes:
+      - redis_data:/data
+    networks:
+      - interne
+    # Aucun port publié : Redis n'est joignable que par Nextcloud (ADR-0003).
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+networks:
+  interne:
+
+volumes:
+  # Code de Nextcloud : disque local (ADR-0004).
+  nextcloud_html:
+  # Dossier de données (Documents des utilisateurs) : partage NFS de l'École (#6).
+  # Les droits UID/GID 33 (www-data) doivent être posés côté serveur NFS.
+  nextcloud_data:
+    driver: local
+    driver_opts:
+      type: nfs
+      o: "addr=${NFS_SERVER},nfsvers=4,rw"
+      device: ":${NFS_EXPORT_PATH}"
+  # Base de données : disque local, jamais sur NFS (ADR-0004).
+  db_data:
+  # Cache et verrous : disque local, persistance non critique.
+  redis_data:

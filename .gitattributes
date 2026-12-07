@@ -1,0 +1,10 @@
+# Les scripts et fichiers lus dans les conteneurs Linux doivent garder des fins
+# de ligne LF, même sur un poste Windows (core.autocrlf=true) : un script en
+# CRLF échoue dans le conteneur avec « /bin/sh^M: not found ».
+*.sh   text eol=lf
+*.yml  text eol=lf
+*.yaml text eol=lf
+.env*  text eol=lf
+
+# Fichiers de test : comparés octet par octet, aucune conversion.
+tests/fixtures/** binary
