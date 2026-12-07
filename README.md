@@ -14,34 +14,25 @@ Only office documents are accepted (OOXML and ODF formats editable by OnlyOffice
 
 ## Architecture
 
-```
-   Students / teachers (browser, inside or outside the school)
-                              │ HTTPS
-                              ▼
-                 ┌──────────────────────────┐
-                 │ School reverse proxy     │  public domain name + TLS
-                 │ (managed by school IT)   │  (existing, not part of this repo)
-                 └────────────┬─────────────┘
-                              │ HTTP
-   ┌──────────────────────────┼──── school server (Linux + Docker) ────┐
-   │                          ▼                                         │
-   │             ┌──────────────────────────┐                          │
-   │             │  Nextcloud (apache)      │                          │
-   │             │  files · sharing · IdP   │                          │
-   │             └──┬─────────┬─────────┬───┘                          │
-   │                │         │         │ document editing (later)     │
-   │                ▼         ▼         ▼                              │
-   │           ┌────────┐ ┌───────┐ ┌──────────────────────────┐       │
-   │           │MariaDB │ │ Redis │ │ OnlyOffice Document      │       │
-   │           │metadata│ │ cache │ │ Server                   │       │
-   │           └────────┘ │ locks │ └──────────────────────────┘       │
-   │                      └───────┘                                    │
-   └────────────────┬───────────────────────────────────────────────────┘
-                    │ NFS (user files only)
-                    ▼
-       ┌──────────────────────────┐
-       │ School NFS server        │  (existing, not part of this repo)
-       └──────────────────────────┘
+```mermaid
+flowchart TB
+    users["Students / teachers<br/>(browser, inside or outside the school)"]
+    proxy["School reverse proxy<br/>(managed by school IT)<br/><i>public domain name + TLS</i><br/><i>existing, not part of this repo</i>"]
+    nfs[("School NFS server<br/><i>existing, not part of this repo</i>")]
+
+    subgraph server["School server (Linux + Docker)"]
+        nextcloud["Nextcloud (apache)<br/>files · sharing · IdP"]
+        mariadb[("MariaDB<br/>metadata")]
+        redis[("Redis<br/>cache · locks")]
+        onlyoffice["OnlyOffice Document Server"]
+    end
+
+    users -- HTTPS --> proxy
+    proxy -- HTTP --> nextcloud
+    nextcloud --> mariadb
+    nextcloud --> redis
+    nextcloud -. "document editing (later)" .-> onlyoffice
+    nextcloud -- "NFS (user files only)" --> nfs
 ```
 
 - **Nextcloud**: official `nextcloud` Docker image (Apache variant).
