@@ -1,0 +1,8 @@
+# Secrets du déploiement : seul .env.example est versionné.
+.env
+
+# Surcharges Compose personnelles (tests locaux).
+docker-compose.local.yml
+
+# Fichiers système Windows.
+desktop.ini
