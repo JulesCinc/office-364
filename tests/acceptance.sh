@@ -139,7 +139,12 @@ z.close()
 PY
 [ "$(http teacher "$TEACHER_PW" -T "$WORK/edit.docx" "$BASE/remote.php/dav/files/teacher/edit.docx")" = 201 ] && ok "envoi d'un vrai .docx" || ko "envoi edit.docx"
 fid="$(curl -s -u "teacher:$TEACHER_PW" -X PROPFIND -H 'Depth: 0' --data '<d:propfind xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns"><d:prop><oc:fileid/></d:prop></d:propfind>' "$BASE/remote.php/dav/files/teacher/edit.docx" | grep -o '<oc:fileid>[0-9]*' | grep -o '[0-9]*$')"
-cfg="$(curl -sf -u "teacher:$TEACHER_PW" -H 'OCS-APIRequest: true' "$BASE/index.php/apps/onlyoffice/ajax/config/$fid")" || ko "configuration d'éditeur (HTTP)"
+cfg=""
+for u in "ocs/v2.php/apps/onlyoffice/api/v1/config/$fid?format=json" "index.php/apps/onlyoffice/ajax/config/$fid"; do
+  r="$(curl -s -u "teacher:$TEACHER_PW" -H 'OCS-APIRequest: true' -H 'Accept: application/json' "$BASE/$u" | jq -c 'if .ocs then .ocs.data else . end' 2>/dev/null || true)"
+  if echo "$r" | jq -e '.document.url' >/dev/null 2>&1; then cfg="$r"; break; fi
+done
+[ -n "$cfg" ] || ko "configuration d'éditeur introuvable (aucune route ne répond)"
 if echo "$cfg" | jq -e '.documentType=="word" and .document.permissions.edit==true and (.token|length>0)' >/dev/null; then
   ok "configuration d'éditeur : word, édition, signée JWT"
 else
