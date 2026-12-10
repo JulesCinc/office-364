@@ -13,6 +13,11 @@ $manager = \OC::$server->get(\OCA\WorkflowEngine\Manager::class);
 $scope = new \OCA\WorkflowEngine\Helper\ScopeContext(\OCP\WorkflowEngine\IManager::SCOPE_ADMIN);
 
 $existing = $manager->getAllOperations($scope);
+if (in_array('--count', $argv ?? [], true)) {
+    echo count($existing[$class] ?? []) . "
+";
+    exit(0);
+}
 if (!empty($existing[$class])) {
     echo "[office364] regle Documents uniquement deja presente\n";
     exit(0);

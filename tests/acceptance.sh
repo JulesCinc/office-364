@@ -113,8 +113,7 @@ wait_ready
 
 echo "10. Idempotence de la configuration"
 dc exec -T nextcloud /docker-entrypoint-hooks.d/before-starting/10-office364.sh --strict >/dev/null || ko "relance du script"
-n="$(ocs admin "$ADMIN_PW" "$BASE/ocs/v2.php/apps/workflowengine/api/v1/workflow/global/operations?format=json" \
-   | jq '.ocs.data["OCA\\FilesAccessControl\\Operation"] | length')"
+n="$(dc exec -T -u www-data nextcloud php /office364/add-rule.php --count | tail -1)"
 ng="$(ocs admin "$ADMIN_PW" "$BASE/ocs/v1.php/cloud/groups?format=json" | jq '.ocs.data.groups | length')"
 [ "$n" = 1 ] && ok "une seule règle de liste blanche" || ko "règles : $n"
 [ "$ng" = 3 ] && ok "3 groupes, pas de doublon" || ko "groupes : $ng"
