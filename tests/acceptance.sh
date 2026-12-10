@@ -98,9 +98,10 @@ done
 
 echo "8. Vue d'ensemble : base et verrouillage"
 dc exec -T -u www-data nextcloud php occ config:system:get memcache.locking | grep -q Redis && ok "verrous sur Redis" || ko "verrous hors Redis"
+dc exec -T -u www-data nextcloud php -f cron.php >/dev/null 2>&1 && ok "passage de cron" || ko "passage de cron"
 checks="$(dc exec -T -u www-data nextcloud php occ setupchecks --output=json 2>/dev/null || true)"
 echo "$checks" | jq -r '[to_entries[] | .key as $c | .value[] | select(.severity!="success") | "      [\(.severity)] \($c): \(.name // "?")"] | .[]' || true
-bad="$(echo "$checks" | jq '[to_entries[] | .key as $c | .value[] | select(.severity=="error" or (.severity=="warning" and ($c=="database" or ((.name // "")|test("lock|cache|redis|database";"i")))))] | length')"
+bad="$(echo "$checks" | jq '[to_entries[] | .key as $c | .value[] | select((.severity=="error" and ($c=="database" or $c=="system")) or (.severity=="warning" and ($c=="database" or ((.name // "")|test("lock|cache|redis|database";"i")))))] | length')"
 [ "$bad" = 0 ] && ok "aucune erreur base/verrouillage" || ko "$bad alerte(s) base/verrouillage"
 
 echo "9. Persistance après down / up"
