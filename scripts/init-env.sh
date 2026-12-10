@@ -1,17 +1,24 @@
 #!/usr/bin/env bash
-# Génère .env depuis .env.example : secrets aléatoires + adresse d'accès.
-# Usage : scripts/init-env.sh <ip-ou-domaine> [port]
+# Crée .env depuis .env.example (secrets aléatoires + adresse d'accès), ou COMPLÈTE un .env existant
+# avec les variables manquantes (mise à jour d'étape) sans toucher aux valeurs déjà présentes.
+# Usage : scripts/init-env.sh <ip-ou-domaine> [port-nextcloud]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 HOST="${1:?usage: $0 <ip-ou-domaine> [port]}"
 PORT="${2:-8080}"
-[ -e .env ] && { echo ".env existe déjà, rien modifié."; exit 0; }
-
 rand() { head -c 96 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24; }
-cp .env.example .env
-while grep -q '=CHANGE_ME$' .env; do
-  sed -i "0,/=CHANGE_ME$/s//=$(rand)/" .env
-done
-sed -i "s/cloud\.example\.org:8080/$HOST:$PORT/; s/cloud\.example\.org/$HOST/; s/^NEXTCLOUD_PORT=.*/NEXTCLOUD_PORT=$PORT/" .env
-chmod 600 .env
-echo ".env créé pour http://$HOST:$PORT (identifiants admin : NEXTCLOUD_ADMIN_* dans .env)"
+
+[ -e .env ] || { touch .env; chmod 600 .env; echo "# généré par scripts/init-env.sh" >> .env; }
+added=0
+while IFS= read -r line; do
+  case "$line" in ''|\#*|' '*) continue;; esac
+  var="${line%%=*}"
+  grep -q "^${var}=" .env && continue
+  val="${line#*=}"
+  [ "$val" = CHANGE_ME ] && val="$(rand)"
+  val="${val//cloud.example.org:8080/$HOST:$PORT}"
+  val="${val//cloud.example.org/$HOST}"
+  [ "$var" = NEXTCLOUD_PORT ] && val="$PORT"
+  echo "$var=$val" >> .env; added=$((added + 1))
+done < .env.example
+echo ".env : $added variable(s) ajoutée(s) pour http://$HOST:$PORT (identifiants admin : NEXTCLOUD_ADMIN_* dans .env)"

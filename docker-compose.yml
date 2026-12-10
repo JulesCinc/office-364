@@ -70,6 +70,8 @@ services:
       PHP_UPLOAD_LIMIT: ${PHP_UPLOAD_LIMIT:-16G}
       PHP_MEMORY_LIMIT: ${PHP_MEMORY_LIMIT:-1G}
       # lus par scripts/configure.sh
+      ONLYOFFICE_PUBLIC_URL: ${ONLYOFFICE_PUBLIC_URL:-}
+      ONLYOFFICE_JWT_SECRET: ${ONLYOFFICE_JWT_SECRET:-}
       NC_REPAIR_PHONE_REGION: ${DEFAULT_PHONE_REGION:-FR}
     volumes:
       - nextcloud:/var/www/html            # code : volume local
@@ -78,6 +80,27 @@ services:
       - ./scripts/add-rule.php:/office364/add-rule.php:ro
     healthcheck:
       test: ["CMD-SHELL", "curl -fs http://localhost/status.php | grep -q '\"installed\":true'"]
+      interval: 15s
+      timeout: 5s
+      retries: 40
+      start_period: 60s
+
+  onlyoffice:
+    image: onlyoffice/documentserver:${ONLYOFFICE_VERSION:-9.2}
+    restart: unless-stopped
+    ports:
+      - "${ONLYOFFICE_BIND:-0.0.0.0}:${ONLYOFFICE_PORT:-8081}:80"
+    environment:
+      JWT_ENABLED: "true"
+      JWT_SECRET: ${ONLYOFFICE_JWT_SECRET:?voir .env.example}
+      JWT_HEADER: Authorization
+      # Nextcloud est sur le réseau Docker interne (adresse privée) : à autoriser
+      ALLOW_PRIVATE_IP_ADDRESS: "true"
+      ALLOW_META_IP_ADDRESS: "true"
+    volumes:
+      - onlyoffice_data:/var/www/onlyoffice/Data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost/healthcheck | grep -q true"]
       interval: 15s
       timeout: 5s
       retries: 40
@@ -98,6 +121,7 @@ volumes:
   db:
   redis:
   nextcloud:
+  onlyoffice_data:
   # Stockage des Documents. Par défaut : dossier local (bind) DATA_FS_DEVICE.
   # Pour le NFS de l'École (#6) : DATA_FS_TYPE=nfs, DATA_FS_OPTS=addr=<serveur>,rw,nfsvers=4,
   # DATA_FS_DEVICE=:/chemin/export  (aucune modification de ce fichier).

@@ -5,14 +5,16 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-for c in docker curl jq; do command -v "$c" >/dev/null || { echo "manquant : $c"; exit 2; }; done
+for c in docker curl jq openssl python3; do command -v "$c" >/dev/null || { echo "manquant : $c"; exit 2; }; done
 
 PROJECT=office364-test
 PORT="${TEST_PORT:-18080}"
+OO_PORT="${TEST_OO_PORT:-18081}"
+OO="http://localhost:$OO_PORT"
 BASE="http://localhost:$PORT"
 WORK="$(mktemp -d)"
 rand() { head -c 96 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 20; }
-ADMIN_PW="$(rand)"; TEACHER_PW="$(rand)"; STUDENT_PW="$(rand)"
+OO_SECRET="$(rand)"; ADMIN_PW="$(rand)"; TEACHER_PW="$(rand)"; STUDENT_PW="$(rand)"
 
 mkdir -p "$WORK/data"
 docker run --rm -v "$WORK/data:/d" alpine chown 33:33 /d
@@ -29,6 +31,10 @@ DB_PASSWORD=$(rand)
 REDIS_PASSWORD=$(rand)
 NEXTCLOUD_ADMIN_USER=admin
 NEXTCLOUD_ADMIN_PASSWORD=$ADMIN_PW
+ONLYOFFICE_JWT_SECRET=$OO_SECRET
+ONLYOFFICE_PUBLIC_URL=$OO/
+ONLYOFFICE_BIND=127.0.0.1
+ONLYOFFICE_PORT=$OO_PORT
 EOF
 
 dc() { docker compose -p "$PROJECT" --env-file "$WORK/env" "$@"; }
@@ -117,6 +123,45 @@ n="$(dc exec -T -u www-data nextcloud php /office364/add-rule.php --count | tail
 ng="$(ocs admin "$ADMIN_PW" "$BASE/ocs/v1.php/cloud/groups?format=json" | jq '.ocs.data.groups | length')"
 [ "$n" = 1 ] && ok "une seule règle de liste blanche" || ko "règles : $n"
 [ "$ng" = 3 ] && ok "3 groupes, pas de doublon" || ko "groupes : $ng"
+
+echo "11. OnlyOffice : Document Server, connecteur, récupération du Document"
+for _ in $(seq 1 60); do curl -s "$OO/healthcheck" | grep -q true && break; sleep 5; done
+curl -s "$OO/healthcheck" | grep -q true && ok "Document Server répond" || ko "Document Server (healthcheck)"
+dc exec -T -u www-data nextcloud php occ config:app:get onlyoffice DocumentServerUrl | grep -q "$OO" && ok "connecteur configuré" || ko "connecteur non configuré"
+
+python3 - "$WORK/edit.docx" <<'PY'
+import sys, zipfile
+z = zipfile.ZipFile(sys.argv[1], 'w')
+z.writestr('[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
+z.writestr('_rels/.rels', '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>')
+z.writestr('word/document.xml', '<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Bonjour office-364</w:t></w:r></w:p></w:body></w:document>')
+z.close()
+PY
+[ "$(http teacher "$TEACHER_PW" -T "$WORK/edit.docx" "$BASE/remote.php/dav/files/teacher/edit.docx")" = 201 ] && ok "envoi d'un vrai .docx" || ko "envoi edit.docx"
+fid="$(curl -s -u "teacher:$TEACHER_PW" -X PROPFIND -H 'Depth: 0' --data '<d:propfind xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns"><d:prop><oc:fileid/></d:prop></d:propfind>' "$BASE/remote.php/dav/files/teacher/edit.docx" | grep -o '<oc:fileid>[0-9]*' | grep -o '[0-9]*$')"
+cfg="$(curl -sf -u "teacher:$TEACHER_PW" -H 'OCS-APIRequest: true' "$BASE/index.php/apps/onlyoffice/ajax/config/$fid")" || ko "configuration d'éditeur (HTTP)"
+if echo "$cfg" | jq -e '.documentType=="word" and .document.permissions.edit==true and (.token|length>0)' >/dev/null; then
+  ok "configuration d'éditeur : word, édition, signée JWT"
+else
+  echo "$cfg" | head -c 600; ko "configuration d'éditeur"
+fi
+
+b64u() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+jwt() {
+  local h p g
+  h="$(printf '{"alg":"HS256","typ":"JWT"}' | b64u)"; p="$(printf '%s' "$1" | b64u)"
+  g="$(printf '%s.%s' "$h" "$p" | openssl dgst -sha256 -hmac "$OO_SECRET" -binary | b64u)"
+  echo "$h.$p.$g"
+}
+docurl="$(echo "$cfg" | jq -r .document.url)"
+body="$(jq -nc --arg u "$docurl" --arg k "k$(rand)" '{async:false,filetype:"docx",key:$k,outputtype:"pdf",title:"edit.docx",url:$u}')"
+done_conv=""; resp=""
+for payload in "$(jq -nc --argjson b "$body" '{payload:$b}')" "$body"; do
+  resp="$(curl -s -H 'Accept: application/json' -H 'Content-Type: application/json' -H "Authorization: Bearer $(jwt "$payload")" -d "$body" "$OO/converter")"
+  if echo "$resp" | jq -e '.endConvert==true and (.fileUrl|length>0)' >/dev/null 2>&1; then done_conv=1; break; fi
+done
+if [ -n "$done_conv" ]; then ok "le Document Server a récupéré le .docx dans Nextcloud et l'a converti en PDF"
+else echo "$resp" | head -c 500; ko "conversion par le Document Server"; fi
 
 echo
 echo "ACCEPTATION OK"
