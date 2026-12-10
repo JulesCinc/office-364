@@ -1,0 +1,109 @@
+# office-364 : Nextcloud + MariaDB + Redis (étape 1)
+# Toutes les valeurs variables viennent de .env (voir .env.example).
+name: office364
+
+services:
+  db:
+    image: mariadb:${MARIADB_VERSION:-11.8}
+    restart: unless-stopped
+    # ADR-0001 : READ-COMMITTED, binlog ROW, utf8mb4
+    command: >-
+      --transaction-isolation=READ-COMMITTED
+      --log-bin=binlog
+      --binlog-format=ROW
+      --binlog-expire-logs-seconds=172800
+      --character-set-server=utf8mb4
+      --collation-server=utf8mb4_general_ci
+    environment:
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?voir .env.example}
+      MARIADB_DATABASE: ${DB_NAME:-nextcloud}
+      MARIADB_USER: ${DB_USER:-nextcloud}
+      MARIADB_PASSWORD: ${DB_PASSWORD:?voir .env.example}
+    volumes:
+      - db:/var/lib/mysql # disque local (jamais sur NFS)
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    # aucun port publié : joignable uniquement par Nextcloud
+
+  redis:
+    image: redis:${REDIS_VERSION:-7}-alpine
+    restart: unless-stopped
+    command: ["sh", "-c", "exec redis-server --requirepass \"$$REDIS_PASSWORD\""]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?voir .env.example}
+    volumes:
+      - redis:/data
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    # aucun port publié
+
+  nextcloud:
+    image: nextcloud:${NEXTCLOUD_VERSION:-33}-apache
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      # ADR-0003 : seul port publié. Mettre l'IP du proxy/loopback dans NEXTCLOUD_BIND une fois #7 obtenu.
+      - "${NEXTCLOUD_BIND:-0.0.0.0}:${NEXTCLOUD_PORT:-8080}:80"
+    environment:
+      MYSQL_HOST: db
+      MYSQL_DATABASE: ${DB_NAME:-nextcloud}
+      MYSQL_USER: ${DB_USER:-nextcloud}
+      MYSQL_PASSWORD: ${DB_PASSWORD}
+      NEXTCLOUD_ADMIN_USER: ${NEXTCLOUD_ADMIN_USER:-admin}
+      NEXTCLOUD_ADMIN_PASSWORD: ${NEXTCLOUD_ADMIN_PASSWORD:?voir .env.example}
+      NEXTCLOUD_TRUSTED_DOMAINS: ${NEXTCLOUD_TRUSTED_DOMAINS:?voir .env.example}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
+      OVERWRITEPROTOCOL: ${OVERWRITEPROTOCOL:-}
+      OVERWRITECLIURL: ${OVERWRITECLIURL:-}
+      REDIS_HOST: redis
+      REDIS_HOST_PASSWORD: ${REDIS_PASSWORD}
+      PHP_UPLOAD_LIMIT: ${PHP_UPLOAD_LIMIT:-16G}
+      PHP_MEMORY_LIMIT: ${PHP_MEMORY_LIMIT:-1G}
+      # lus par scripts/configure.sh
+      NC_REPAIR_PHONE_REGION: ${DEFAULT_PHONE_REGION:-FR}
+    volumes:
+      - nextcloud:/var/www/html            # code : volume local
+      - nextcloud_data:/var/www/html/data  # Documents : NFS (ADR-0004) ou local, voir .env
+      - ./scripts/configure.sh:/docker-entrypoint-hooks.d/before-starting/10-office364.sh:ro
+      - ./scripts/add-rule.php:/office364/add-rule.php:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost/status.php | grep -q '\"installed\":true'"]
+      interval: 15s
+      timeout: 5s
+      retries: 40
+      start_period: 60s
+
+  cron:
+    image: nextcloud:${NEXTCLOUD_VERSION:-33}-apache
+    restart: unless-stopped
+    entrypoint: /cron.sh
+    depends_on:
+      nextcloud:
+        condition: service_healthy
+    volumes:
+      - nextcloud:/var/www/html
+      - nextcloud_data:/var/www/html/data
+
+volumes:
+  db:
+  redis:
+  nextcloud:
+  # Stockage des Documents. Par défaut : dossier local (bind) DATA_FS_DEVICE.
+  # Pour le NFS de l'École (#6) : DATA_FS_TYPE=nfs, DATA_FS_OPTS=addr=<serveur>,rw,nfsvers=4,
+  # DATA_FS_DEVICE=:/chemin/export  (aucune modification de ce fichier).
+  nextcloud_data:
+    driver: local
+    driver_opts:
+      type: ${DATA_FS_TYPE:-none}
+      o: ${DATA_FS_OPTS:-bind}
+      device: ${DATA_FS_DEVICE:?voir .env.example}

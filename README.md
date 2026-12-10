@@ -57,9 +57,48 @@ All project documentation lives in [GitHub Issues](https://github.com/JulesCinc/
 
 ## Roadmap
 
-1. [Step 1](https://github.com/JulesCinc/office-364/issues/8): deploy Nextcloud with MariaDB and Redis on the school server
+1. ✅ [Step 1](https://github.com/JulesCinc/office-364/issues/8): deploy Nextcloud with MariaDB and Redis on the school server
 2. Add the OnlyOffice Document Server and its Nextcloud connector
 3. Configure Nextcloud as identity provider (OpenID Connect)
+
+## Déploiement (étape 1)
+
+Prérequis : Linux avec Docker (+ plugin Compose), `git`, `curl`, `jq`. Pour le NFS : `nfs-common`.
+
+```bash
+git clone https://github.com/JulesCinc/office-364.git && cd office-364
+scripts/init-env.sh <ip-ou-domaine>   # crée .env avec des secrets aléatoires (voir .env.example)
+scripts/prepare-data.sh                # dossier local des Documents, propriétaire UID 33
+docker compose up -d
+```
+
+Première connexion : `http://<ip-ou-domaine>:8080`, compte `NEXTCLOUD_ADMIN_USER` / `NEXTCLOUD_ADMIN_PASSWORD` de `.env`.
+Au démarrage, `scripts/configure.sh` (idempotent) crée les groupes `Élèves`, `Enseignants`, `admin`, active Redis (cache + verrous), le cron
+et la règle *Files access control* qui n'accepte que les Documents (OOXML, ODF, PDF). L'Administrateur crée ensuite les comptes
+(*Utilisateurs* ou `docker compose exec -u www-data nextcloud php occ user:add --group="Élèves" <id>`).
+
+Mise à jour : changer `NEXTCLOUD_VERSION` (une version majeure à la fois), puis `docker compose pull && docker compose up -d`.
+
+### Sans NFS ni reverse proxy (par défaut, en attendant #6 et #7)
+
+Les Documents sont dans un dossier local (`DATA_FS_DEVICE`) et Nextcloud répond en HTTP sur `NEXTCLOUD_BIND:NEXTCLOUD_PORT`.
+
+### Passage au NFS (#6) et au reverse proxy (#7)
+
+1. Dans `.env` : `DATA_FS_TYPE=nfs`, `DATA_FS_OPTS=addr=<serveur NFS>,rw,nfsvers=4`, `DATA_FS_DEVICE=:/<export>`.
+2. Copier les données : `docker compose down`, `rsync -a /srv/office-364/data/ <point de montage NFS>/` (UID/GID 33 conservés), puis `docker volume rm office364_nextcloud_data` (les options d'un volume ne changent pas après création).
+3. Dans `.env` : `NEXTCLOUD_TRUSTED_DOMAINS=<domaine public>`, `TRUSTED_PROXIES=<ip du proxy>`, `OVERWRITEPROTOCOL=https`, `OVERWRITECLIURL=https://<domaine public>`, `NEXTCLOUD_BIND=<interface joignable par le proxy>` ; pare-feu : port ouvert au seul proxy.
+4. `docker compose up -d` : le script de configuration réapplique les domaines de confiance.
+5. Contrôle manuel : *Administration > Vue d'ensemble* sans avertissement de proxy, accès externe en HTTPS, port injoignable hors du proxy, fichiers visibles sur l'export avec l'UID 33.
+
+## Tests
+
+```bash
+tests/acceptance.sh   # pile jetable (port local 18080, volumes vierges, secrets aléatoires), à lancer sur la VM
+```
+
+Vérifie les critères de #8 : connexion, groupes, envoi/partage d'un Document, refus des `.jpg`, Redis, persistance après `down`/`up`, idempotence.
+Le NFS réel et le reverse proxy ne sont pas testés automatiquement.
 
 ## Status
 

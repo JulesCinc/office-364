@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# Test d'acceptation (étape 1, issue #9) : lance une pile de test jetable (volumes vierges,
+# secrets aléatoires, port local) et vérifie les critères de fin de #8.
+# Prérequis : docker, curl, jq. À lancer sur la VM : tests/acceptance.sh
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+for c in docker curl jq; do command -v "$c" >/dev/null || { echo "manquant : $c"; exit 2; }; done
+
+PROJECT=office364-test
+PORT="${TEST_PORT:-18080}"
+BASE="http://localhost:$PORT"
+WORK="$(mktemp -d)"
+rand() { head -c 96 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 20; }
+ADMIN_PW="$(rand)"; TEACHER_PW="$(rand)"; STUDENT_PW="$(rand)"
+
+mkdir -p "$WORK/data"
+docker run --rm -v "$WORK/data:/d" alpine chown 33:33 /d
+cat > "$WORK/env" <<EOF
+NEXTCLOUD_TRUSTED_DOMAINS=localhost
+NEXTCLOUD_BIND=127.0.0.1
+NEXTCLOUD_PORT=$PORT
+OVERWRITECLIURL=$BASE
+DATA_FS_TYPE=none
+DATA_FS_OPTS=bind
+DATA_FS_DEVICE=$WORK/data
+DB_ROOT_PASSWORD=$(rand)
+DB_PASSWORD=$(rand)
+REDIS_PASSWORD=$(rand)
+NEXTCLOUD_ADMIN_USER=admin
+NEXTCLOUD_ADMIN_PASSWORD=$ADMIN_PW
+EOF
+
+dc() { docker compose -p "$PROJECT" --env-file "$WORK/env" "$@"; }
+cleanup() {
+  dc down -v --remove-orphans >/dev/null 2>&1 || true
+  docker run --rm -v "$WORK:/w" alpine rm -rf /w/data >/dev/null 2>&1 || true
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+ok() { echo "  OK  $*"; }
+ko() { echo "  KO  $*"; echo "--- journaux nextcloud ---"; dc logs --tail 60 nextcloud 2>&1 || true; exit 1; }
+ocs() { local u=$1 p=$2; shift 2; curl -sf -u "$u:$p" -H 'OCS-APIRequest: true' "$@"; }
+http() { local u=$1 p=$2; shift 2; curl -s -o /dev/null -w '%{http_code}' -u "$u:$p" "$@"; }
+
+wait_ready() {
+  for _ in $(seq 1 180); do
+    if curl -s "$BASE/status.php" | grep -q '"installed":true' &&
+       dc exec -T nextcloud test -f /tmp/office364-configure.done 2>/dev/null; then return 0; fi
+    sleep 5
+  done
+  ko "Nextcloud installé et configuré (timeout)"
+}
+
+echo "1. Démarrage de la pile de test"
+dc up -d >/dev/null
+wait_ready
+ok "pile démarrée, Nextcloud installé, configuration appliquée"
+
+echo "2. Connexion administrateur"
+[ "$(ocs admin "$ADMIN_PW" "$BASE/ocs/v1.php/cloud/user?format=json" | jq -r .ocs.meta.statuscode)" = 100 ] \
+  && ok "connexion admin" || ko "connexion admin"
+
+echo "3. Groupes"
+groups="$(ocs admin "$ADMIN_PW" "$BASE/ocs/v1.php/cloud/groups?format=json")"
+for g in "Élèves" "Enseignants" "admin"; do
+  echo "$groups" | jq -e --arg g "$g" '.ocs.data.groups | index($g)' >/dev/null && ok "groupe $g" || ko "groupe $g"
+done
+
+echo "4. Utilisateurs"
+ocs admin "$ADMIN_PW" -X POST "$BASE/ocs/v1.php/cloud/users?format=json" \
+  -d userid=teacher --data-urlencode "password=$TEACHER_PW" --data-urlencode "groups[]=Enseignants" >/dev/null || ko "création Enseignant"
+ocs admin "$ADMIN_PW" -X POST "$BASE/ocs/v1.php/cloud/users?format=json" \
+  -d userid=student --data-urlencode "password=$STUDENT_PW" --data-urlencode "groups[]=Élèves" >/dev/null || ko "création Élève"
+ok "Enseignant et Élève créés"
+
+echo "5. Envoi, dossier, partage"
+printf 'contenu de test' > "$WORK/doc"
+for f in test.docx test.odt test.pdf; do
+  [ "$(http teacher "$TEACHER_PW" -T "$WORK/doc" "$BASE/remote.php/dav/files/teacher/$f")" = 201 ] && ok "envoi $f" || ko "envoi $f"
+done
+[ "$(http teacher "$TEACHER_PW" -X MKCOL "$BASE/remote.php/dav/files/teacher/Cours")" = 201 ] && ok "création de dossier" || ko "création de dossier"
+code="$(ocs teacher "$TEACHER_PW" -X POST "$BASE/ocs/v2.php/apps/files_sharing/api/v1/shares?format=json" \
+  -d path=/test.docx -d shareType=1 --data-urlencode "shareWith=Élèves" | jq -r .ocs.meta.statuscode)"
+[ "$code" = 200 ] && ok "partage avec le groupe Élèves" || ko "partage (statuscode $code)"
+
+echo "6. L'Élève voit et télécharge le Document partagé"
+[ "$(http student "$STUDENT_PW" "$BASE/remote.php/dav/files/student/test.docx")" = 200 ] \
+  && ok "téléchargement par l'Élève" || ko "téléchargement par l'Élève"
+
+echo "7. Fichiers non autorisés refusés"
+printf 'texte' > "$WORK/fake"
+for spec in "teacher:$TEACHER_PW:image.jpg" "teacher:$TEACHER_PW:faux.png" "admin:$ADMIN_PW:admin.jpg"; do
+  IFS=: read -r u p f <<<"$spec"
+  [ "$(http "$u" "$p" -T "$WORK/fake" "$BASE/remote.php/dav/files/$u/$f")" = 403 ] && ok "$f refusé pour $u (403)" || ko "$f non refusé pour $u"
+done
+
+echo "8. Vue d'ensemble : base et verrouillage"
+dc exec -T -u www-data nextcloud php occ config:system:get memcache.locking | grep -q Redis && ok "verrous sur Redis" || ko "verrous hors Redis"
+checks="$(dc exec -T -u www-data nextcloud php occ setupchecks --output=json 2>/dev/null)"
+echo "$checks" | jq -r '[to_entries[] | .key as $c | .value[] | select(.severity!="success") | "      [\(.severity)] \($c): \(.name // "?")"] | .[]' || true
+bad="$(echo "$checks" | jq '[to_entries[] | .key as $c | .value[] | select(.severity=="error" or (.severity=="warning" and ($c=="database" or ((.name // "")|test("lock|cache|redis|database";"i")))))] | length')"
+[ "$bad" = 0 ] && ok "aucune erreur base/verrouillage" || ko "$bad alerte(s) base/verrouillage"
+
+echo "9. Persistance après down / up"
+dc down >/dev/null
+dc up -d >/dev/null
+wait_ready
+[ "$(http student "$STUDENT_PW" "$BASE/remote.php/dav/files/student/test.docx")" = 200 ] \
+  && ok "utilisateurs, Document et partage conservés" || ko "persistance"
+
+echo "10. Idempotence de la configuration"
+dc exec -T nextcloud /docker-entrypoint-hooks.d/before-starting/10-office364.sh --strict >/dev/null || ko "relance du script"
+n="$(ocs admin "$ADMIN_PW" "$BASE/ocs/v2.php/apps/workflowengine/api/v1/workflow/global/operations?format=json" \
+   | jq '.ocs.data["OCA\\FilesAccessControl\\Operation"] | length')"
+ng="$(ocs admin "$ADMIN_PW" "$BASE/ocs/v1.php/cloud/groups?format=json" | jq '.ocs.data.groups | length')"
+[ "$n" = 1 ] && ok "une seule règle de liste blanche" || ko "règles : $n"
+[ "$ng" = 3 ] && ok "3 groupes, pas de doublon" || ko "groupes : $ng"
+
+echo
+echo "ACCEPTATION OK"
