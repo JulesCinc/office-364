@@ -54,7 +54,7 @@ wait_ready() {
 }
 
 echo "1. Démarrage de la pile de test"
-dc up -d >/dev/null
+dc up -d >/dev/null 2>&1 || true   # le healthcheck est attendu par wait_ready
 wait_ready
 ok "pile démarrée, Nextcloud installé, configuration appliquée"
 
@@ -104,8 +104,8 @@ bad="$(echo "$checks" | jq '[to_entries[] | .key as $c | .value[] | select(.seve
 [ "$bad" = 0 ] && ok "aucune erreur base/verrouillage" || ko "$bad alerte(s) base/verrouillage"
 
 echo "9. Persistance après down / up"
-dc down >/dev/null
-dc up -d >/dev/null
+dc down >/dev/null 2>&1
+dc up -d >/dev/null 2>&1 || true
 wait_ready
 [ "$(http student "$STUDENT_PW" "$BASE/remote.php/dav/files/student/test.docx")" = 200 ] \
   && ok "utilisateurs, Document et partage conservés" || ko "persistance"
