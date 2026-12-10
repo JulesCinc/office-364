@@ -24,6 +24,8 @@ configure() {
   for d in ${NEXTCLOUD_TRUSTED_DOMAINS:-}; do
     occ config:system:set trusted_domains "$i" --value="$d" >/dev/null; i=$((i + 1))
   done
+  # Nom interne utilisé par OnlyOffice pour récupérer les Documents
+  occ config:system:set trusted_domains "$i" --value="nextcloud" >/dev/null
 
   # Cache et verrous (Redis configuré par l'image via REDIS_HOST*)
   occ config:system:set memcache.local --value='\OC\Memcache\APCu' >/dev/null
@@ -60,6 +62,18 @@ configure() {
   occ app:enable files_accesscontrol >/dev/null 2>&1 || occ app:install files_accesscontrol
   if [ "$(id -u)" = 0 ]; then runuser -u www-data -- php /office364/add-rule.php
   else php /office364/add-rule.php; fi
+
+  # OnlyOffice (étape 2)
+  if [ -n "${ONLYOFFICE_JWT_SECRET:-}" ]; then
+    occ config:system:set allow_local_remote_servers --type=boolean --value=true >/dev/null
+    occ app:enable onlyoffice >/dev/null 2>&1 || occ app:install onlyoffice
+    occ config:app:set onlyoffice DocumentServerUrl --value="${ONLYOFFICE_PUBLIC_URL}" >/dev/null
+    occ config:app:set onlyoffice DocumentServerInternalUrl --value="http://onlyoffice/" >/dev/null
+    occ config:app:set onlyoffice StorageUrl --value="http://nextcloud/" >/dev/null
+    occ config:app:set onlyoffice jwt_secret --value="${ONLYOFFICE_JWT_SECRET}" >/dev/null
+    occ config:app:set onlyoffice jwt_header --value="Authorization" >/dev/null
+    occ config:app:set onlyoffice editFormats --value='{"csv":"false","odp":"true","ods":"true","odt":"true","rtf":"false","txt":"false"}' >/dev/null
+  fi
 
   # Vérification : verrous sur Redis
   occ config:system:get memcache.locking | grep -q Redis || { log "ERREUR: verrous hors Redis"; return 1; }
