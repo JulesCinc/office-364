@@ -59,7 +59,7 @@ All project documentation lives in [GitHub Issues](https://github.com/JulesCinc/
 
 1. ✅ [Step 1](https://github.com/JulesCinc/office-364/issues/8): deploy Nextcloud with MariaDB and Redis on the school server
 2. ✅ [Step 2](https://github.com/JulesCinc/office-364/issues/23): add the OnlyOffice Document Server and its Nextcloud connector
-3. Configure Nextcloud as identity provider (OpenID Connect)
+3. ✅ [Step 3](https://github.com/JulesCinc/office-364/issues/25): configure Nextcloud as identity provider (OpenID Connect)
 
 ## Déploiement (étape 1)
 
@@ -99,6 +99,13 @@ Mise à jour d'un `.env` existant : `scripts/init-env.sh <ip-ou-domaine>` ajoute
 Avec le reverse proxy (#7) : donner un nom de domaine (ou chemin) HTTPS à OnlyOffice, le mettre dans `ONLYOFFICE_PUBLIC_URL`, et laisser passer les WebSockets.
 Machine : prévoir au moins 6 Go de RAM.
 
+## Fournisseur d'identité OpenID Connect (étape 3)
+
+L'app Nextcloud `oidc` est installée par le hook de configuration. Discovery : `<URL Nextcloud>/index.php/.well-known/openid-configuration`
+(l'`issuer` suit `OVERWRITECLIURL`, donc passera en HTTPS avec le reverse proxy #7). Un client de test confidentiel est créé une seule fois
+(`OIDC_TEST_CLIENT_ID`, `OIDC_TEST_CLIENT_SECRET`, `OIDC_TEST_REDIRECT_URI` dans `.env`). Pour brancher un vrai service :
+`docker compose exec -u www-data nextcloud php occ oidc:create "<nom>" <redirect_uri> --type=confidential` (affiche l'identifiant et le secret).
+
 ## Tests
 
 ```bash
@@ -106,7 +113,7 @@ docker compose stop   # sur une VM de 6 Go : libérer la RAM de la pile principa
 tests/acceptance.sh   # pile jetable (port local 18080, volumes vierges, secrets aléatoires), à lancer sur la VM
 ```
 
-Vérifie les critères de #8 et de l'étape 2 (Document Server, connecteur, configuration d'éditeur signée, récupération et conversion d'un `.docx` par OnlyOffice) : connexion, groupes, envoi/partage d'un Document, refus des `.jpg`, Redis, persistance après `down`/`up`, idempotence.
+Vérifie les critères de #8 et de l'étape 2 (Document Server, connecteur, configuration d'éditeur signée, conversion d'un `.docx` par OnlyOffice) et de l'étape 3 (discovery OIDC, connexion, code d'autorisation, jetons, `userinfo`) : connexion, groupes, envoi/partage d'un Document, refus des `.jpg`, Redis, persistance après `down`/`up`, idempotence.
 Le NFS réel et le reverse proxy ne sont pas testés automatiquement.
 
 ## Status

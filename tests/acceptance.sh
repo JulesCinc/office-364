@@ -13,8 +13,9 @@ OO_PORT="${TEST_OO_PORT:-18081}"
 OO="http://localhost:$OO_PORT"
 BASE="http://localhost:$PORT"
 WORK="$(mktemp -d)"
+rand40() { head -c 160 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 40; }
 rand() { head -c 96 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 20; }
-OO_SECRET="$(rand)"; ADMIN_PW="$(rand)"; TEACHER_PW="$(rand)"; STUDENT_PW="$(rand)"
+OO_SECRET="$(rand)"; OIDC_ID="$(rand40)"; OIDC_SECRET="$(rand40)"; OIDC_REDIRECT="http://localhost:9999/callback"; ADMIN_PW="$(rand)"; TEACHER_PW="$(rand)"; STUDENT_PW="$(rand)"
 
 mkdir -p "$WORK/data"
 docker run --rm -v "$WORK/data:/d" alpine chown 33:33 /d
@@ -35,6 +36,9 @@ ONLYOFFICE_JWT_SECRET=$OO_SECRET
 ONLYOFFICE_PUBLIC_URL=$OO/
 ONLYOFFICE_BIND=127.0.0.1
 ONLYOFFICE_PORT=$OO_PORT
+OIDC_TEST_CLIENT_ID=$OIDC_ID
+OIDC_TEST_CLIENT_SECRET=$OIDC_SECRET
+OIDC_TEST_REDIRECT_URI=$OIDC_REDIRECT
 EOF
 
 dc() { docker compose -p "$PROJECT" --env-file "$WORK/env" "$@"; }
@@ -167,6 +171,36 @@ for payload in "$(jq -nc --argjson b "$body" '{payload:$b}')" "$body"; do
 done
 if [ -n "$done_conv" ]; then ok "le Document Server a récupéré le .docx dans Nextcloud et l'a converti en PDF"
 else echo "$resp" | head -c 500; ko "conversion par le Document Server"; fi
+
+echo "12. Fournisseur OpenID Connect"
+disc="$(curl -s "$BASE/index.php/.well-known/openid-configuration")"
+if echo "$disc" | jq -e '.issuer and .authorization_endpoint and .token_endpoint and .userinfo_endpoint and .jwks_uri' >/dev/null 2>&1; then
+  ok "discovery : issuer $(echo "$disc" | jq -r .issuer)"
+else echo "$disc" | head -c 400; ko "discovery OpenID Connect"; fi
+
+# Authentification de l'Enseignant par Basic (équivalent d'une session ouverte), puis autorisation du client
+loc="$(curl -s -u "teacher:$TEACHER_PW" -o /dev/null -w '%{redirect_url}' -G "$BASE/index.php/apps/oidc/authorize" \
+  --data-urlencode "client_id=$OIDC_ID" --data-urlencode "redirect_uri=$OIDC_REDIRECT" \
+  -d response_type=code -d scope=openid -d state=etat-test)"
+authcode="$(echo "$loc" | sed -n 's/.*[?&]code=\([^&]*\).*/\1/p')"
+if [ -n "$authcode" ] && echo "$loc" | grep -q 'state=etat-test'; then ok "code d'autorisation reçu pour le client de test"
+else echo "      redirection : $loc"; ko "autorisation OIDC"; fi
+
+tok="$(curl -s -u "$OIDC_ID:$OIDC_SECRET" -d grant_type=authorization_code --data-urlencode "code=$authcode" \
+  --data-urlencode "redirect_uri=$OIDC_REDIRECT" "$BASE/index.php/apps/oidc/token")"
+if echo "$tok" | jq -e '(.access_token|length>0) and (.id_token|length>0)' >/dev/null 2>&1; then
+  ok "jeton d'accès et ID token émis (secret client vérifié)"
+else echo "$tok" | head -c 400; ko "échange du code"; fi
+
+ui="$(curl -s -H "Authorization: Bearer $(echo "$tok" | jq -r .access_token)" "$BASE/index.php/apps/oidc/userinfo")"
+if echo "$ui" | jq -e '.sub=="teacher" or .preferred_username=="teacher"' >/dev/null 2>&1; then
+  ok "userinfo : identité de l'Enseignant"
+else echo "$ui" | head -c 400; ko "userinfo"; fi
+
+before="$(dc exec -T -u www-data nextcloud php occ oidc:list | grep -c "$OIDC_ID" || true)"
+dc exec -T nextcloud /docker-entrypoint-hooks.d/before-starting/10-office364.sh --strict >/dev/null || ko "relance du script (OIDC)"
+after="$(dc exec -T -u www-data nextcloud php occ oidc:list | grep -c "$OIDC_ID" || true)"
+[ "$before" -ge 1 ] && [ "$before" = "$after" ] && ok "un seul client de test, relance idempotente" || ko "client de test : $before avant, $after après"
 
 echo
 echo "ACCEPTATION OK"

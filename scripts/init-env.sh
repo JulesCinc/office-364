@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 HOST="${1:?usage: $0 <ip-ou-domaine> [port]}"
 PORT="${2:-8080}"
-rand() { head -c 96 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24; }
+rand() { head -c 160 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 40; }
 
 [ -e .env ] || { touch .env; chmod 600 .env; echo "# généré par scripts/init-env.sh" >> .env; }
 added=0
