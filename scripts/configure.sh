@@ -78,6 +78,8 @@ configure() {
   # Fournisseur OpenID Connect (étape 3) : app oidc + client de test (créé une seule fois)
   if [ -n "${OIDC_TEST_CLIENT_ID:-}" ]; then
     occ app:enable oidc >/dev/null 2>&1 || occ app:install oidc
+    # Services internes de l'École : pas d'écran de consentement pour les clients enregistrés par l'Administrateur
+    occ config:app:set oidc allow_user_settings --value=no >/dev/null
     if ! occ oidc:list 2>/dev/null | grep -q "$OIDC_TEST_CLIENT_ID"; then
       occ oidc:create "office-364 client de test" "$OIDC_TEST_REDIRECT_URI" \
         --client_id="$OIDC_TEST_CLIENT_ID" --client_secret="$OIDC_TEST_CLIENT_SECRET" --type=confidential >/dev/null
