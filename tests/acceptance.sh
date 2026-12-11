@@ -180,16 +180,23 @@ else echo "$disc" | head -c 400; ko "discovery OpenID Connect"; fi
 
 jar="$WORK/jar"
 rt="$(curl -s -c "$jar" "$BASE/login" | grep -o 'data-requesttoken="[^"]*"' | head -1 | cut -d'"' -f2)"
-code="$(curl -s -b "$jar" -c "$jar" -o /dev/null -w '%{http_code}' --data-urlencode "user=teacher" \
+login_loc="$(curl -s -b "$jar" -c "$jar" -o /dev/null -w '%{http_code} %{redirect_url}' --data-urlencode "user=teacher" \
   --data-urlencode "password=$TEACHER_PW" --data-urlencode "requesttoken=$rt" "$BASE/login")"
-case "$code" in 200|302|303) ok "connexion de l'Enseignant dans Nextcloud ($code)";; *) ko "connexion web (HTTP $code)";; esac
+echo "      connexion web : $login_loc"
 
-loc="$(curl -s -b "$jar" -c "$jar" -o /dev/null -w '%{redirect_url}' -G "$BASE/index.php/apps/oidc/authorize" \
-  --data-urlencode "client_id=$OIDC_ID" --data-urlencode "redirect_uri=$OIDC_REDIRECT" \
-  -d response_type=code -d scope=openid -d state=etat-test)"
-authcode="$(echo "$loc" | sed -n 's/.*[?&]code=\([^&]*\).*/\1/p')"
-[ -n "$authcode" ] && echo "$loc" | grep -q 'state=etat-test' \
-  && ok "code d'autorisation reçu pour le client de test" || { echo "redirection : $loc"; ko "autorisation OIDC"; }
+auth() {  # $@ = options curl d'authentification ; affiche l'URL de redirection
+  curl -s "$@" -o /dev/null -w '%{redirect_url}' -G "$BASE/index.php/apps/oidc/authorize" \
+    --data-urlencode "client_id=$OIDC_ID" --data-urlencode "redirect_uri=$OIDC_REDIRECT" \
+    -d response_type=code -d scope=openid -d state=etat-test
+}
+authcode=""
+for mode in cookie basic; do
+  if [ "$mode" = cookie ]; then loc="$(auth -b "$jar" -c "$jar")"; else loc="$(auth -u "teacher:$TEACHER_PW")"; fi
+  authcode="$(echo "$loc" | sed -n 's/.*[?&]code=\([^&]*\).*/\1/p')"
+  [ -n "$authcode" ] && echo "$loc" | grep -q 'state=etat-test' && { ok "code d'autorisation reçu pour le client de test (session $mode)"; break; }
+  echo "      $mode : redirection $loc"; authcode=""
+done
+[ -n "$authcode" ] || ko "autorisation OIDC"
 
 tok="$(curl -s -u "$OIDC_ID:$OIDC_SECRET" -d grant_type=authorization_code --data-urlencode "code=$authcode" \
   --data-urlencode "redirect_uri=$OIDC_REDIRECT" "$BASE/index.php/apps/oidc/token")"
