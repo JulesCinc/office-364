@@ -75,6 +75,15 @@ configure() {
     occ config:app:set onlyoffice editFormats --value='{"csv":"false","odp":"true","ods":"true","odt":"true","rtf":"false","txt":"false"}' >/dev/null
   fi
 
+  # Fournisseur OpenID Connect (étape 3) : app oidc + client de test (créé une seule fois)
+  if [ -n "${OIDC_TEST_CLIENT_ID:-}" ]; then
+    occ app:enable oidc >/dev/null 2>&1 || occ app:install oidc
+    if ! occ oidc:list 2>/dev/null | grep -q "$OIDC_TEST_CLIENT_ID"; then
+      occ oidc:create "office-364 client de test" "$OIDC_TEST_REDIRECT_URI" \
+        --client_id="$OIDC_TEST_CLIENT_ID" --client_secret="$OIDC_TEST_CLIENT_SECRET" --type=confidential >/dev/null
+    fi
+  fi
+
   # Vérification : verrous sur Redis
   occ config:system:get memcache.locking | grep -q Redis || { log "ERREUR: verrous hors Redis"; return 1; }
   log "configuration terminée"

@@ -72,6 +72,9 @@ services:
       # lus par scripts/configure.sh
       ONLYOFFICE_PUBLIC_URL: ${ONLYOFFICE_PUBLIC_URL:-}
       ONLYOFFICE_JWT_SECRET: ${ONLYOFFICE_JWT_SECRET:-}
+      OIDC_TEST_CLIENT_ID: ${OIDC_TEST_CLIENT_ID:-}
+      OIDC_TEST_CLIENT_SECRET: ${OIDC_TEST_CLIENT_SECRET:-}
+      OIDC_TEST_REDIRECT_URI: ${OIDC_TEST_REDIRECT_URI:-}
       NC_REPAIR_PHONE_REGION: ${DEFAULT_PHONE_REGION:-FR}
     volumes:
       - nextcloud:/var/www/html            # code : volume local
